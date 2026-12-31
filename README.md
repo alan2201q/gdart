@@ -28,6 +28,6 @@ https://github.com/user-attachments/assets/314016c2-6b61-4756-9b4c-36e36029a3c8
 
 ## Btw
 
-This mod is vibecoded by Claude (lame) and the GOAT Gemini 4 Neon. That means its not gonna be on the Geode Index since they don't allow mods made mostly or entirely with ai!
+This mod is vibecoded by Claude and the GOAT Gemini 4 Neon. That means its not gonna be on the Geode Index since they don't allow mods made mostly or entirely with ai!
 
 Anyway, use if you want. You can also fork if you wanna make something better, I guess. Have fun lol
