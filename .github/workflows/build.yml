@@ -1,0 +1,27 @@
+# GitHub builds the mod from this code, so anyone can check that the file matches the source.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the mod
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          target: Win64
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Pixel Importer Plus
+          path: ${{ steps.build.outputs.build-output }}

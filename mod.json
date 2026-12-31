@@ -1,0 +1,20 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"id": "pixelimporter.plus",
+	"name": "Pixel Importer Plus",
+	"version": "v2.6.1",
+	"developer": "zeronvi",
+	"description": "Pick an image, a GIF or a video and get pixel art in the editor, with as few objects as possible.",
+	"tags": [
+		"editor"
+	],
+	"resources": {
+		"sprites": [
+			"resources/*.png"
+		],
+		"files": ["licenses.txt"]
+	}
+}
