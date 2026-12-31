@@ -598,6 +598,22 @@ namespace {
         return out;
     }
 
+    // One pixel of every color there is, nothing if there are more than `most`.
+    Image everyColor(std::vector<Image> const& images, int most) {
+        std::set<uint32_t> known;
+        Image out{0, 1, {}};
+        for (auto const& image : images) {
+            for (size_t i = 0; i < image.rgba.size(); i += 4) {
+                auto p = &image.rgba[i];
+                if (p[3] < 128 || !known.insert(p[0] | p[1] << 8 | p[2] << 16).second) continue;
+                if (static_cast<int>(known.size()) > most) return {};
+                out.rgba.insert(out.rgba.end(), p, p + 4);
+            }
+        }
+        out.width = static_cast<int>(known.size());
+        return out;
+    }
+
     // One frame says little about the colors of a whole movie. Takes more until nearly all of it has one that is close.
     // `close` is how far a color may be off.
     int colorsNeeded(std::vector<Image> const& images, int least, int most, float close) {
@@ -1214,7 +1230,10 @@ namespace {
             for (size_t i = 0; i < from.size(); i += 4) originals[f].push_back(toLab({from[i], from[i + 1], from[i + 2]}));
         });
         // One palette for all frames, or colors would change from frame to frame.
-        auto palette = makePalette(count > 1 ? sampled(fine, 2) : fine[0], options.colors);
+        Image all;
+        // Pixel art has few colors, and one that shows up only for a moment is as real as the others.
+        if (options.pixelArt && exact && count > 1) all = everyColor(coarse, options.colors);
+        auto palette = makePalette(!all.rgba.empty() ? all : count > 1 ? sampled(fine, 2) : fine[0], options.colors);
         if (palette.empty()) {
             out.error = "Nothing is left of the image. It is fully transparent.";
             return false;
@@ -2179,8 +2198,7 @@ namespace {
         return out;
     }
 
-    // How many frames are enough for pixel art below the best quality. All of them if little moves, because then they cost
-    // little, and never less than five a second.
+    // How many frames are enough for pixel art below the best quality. All of them if little moves, and never less than five a second.
     int framesFor(std::vector<Image> const& frames, std::vector<int> const& delays, float quality) {
         constexpr size_t kMuch = 30000;  // changed pixels in one loop
         constexpr int kSlowest = 200;
@@ -2311,6 +2329,8 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
         // The part alone tells best. If there is too little in it, the whole picture helps.
         auto grid = findGrid(source, options.part, options.pixelSize);
         if (grid.size <= 0 && !options.part.empty()) grid = findGrid(source);
+        // Whoever turns this on for a small picture without a visible grid most likely has art where every pixel is one.
+        if (auto const& size = source.frames[0]; grid.size <= 0 && options.pixelSize <= 0 && std::max(size.width, size.height) <= 256) grid.size = 1;
         if (grid.size <= 0) {
             failed.error = "No pixel grid found. Set the pixel size in Advanced.";
             return failed;
@@ -2334,7 +2354,6 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
     delays.resize(images.size(), 100);
     smoothLoop(images, delays);
     limitFrames(images, delays, options.maxFrames);
-    if (options.pixelArt && wanted.maxFrames < 1) limitFrames(images, delays, framesFor(images, delays, options.quality));
     int scale = 0;
     for (auto const& image : images) scale = options.pixelArt ? 1 : std::gcd(scale, pixelArtScale(image));
     if (scale > 1) {
@@ -2394,6 +2413,15 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
     };
     auto fits = [&](Result const& r, double slack) { return static_cast<double>(r.rects.size() + r.triggers) <= options.maxObjects * slack; };
     int full = std::min(options.detail, std::max(images[0].width, images[0].height)), detail = full;
+    // Fewer frames are only worth it if the whole animation turns out heavy.
+    if (options.pixelArt && wanted.maxFrames < 1 && !still) {
+        constexpr size_t kHeavy = 10000;
+        if (int enough = framesFor(images, delays, options.quality); enough < static_cast<int>(images.size())) {
+            next(.35);
+            auto all = make(detail, false);
+            if (all.error.empty() && all.rects.size() + all.triggers > kHeavy) limitFrames(images, delays, enough);
+        }
+    }
     // Pixel art without a limit has only one possible size, so there is nothing to try first.
     bool const settled = images.size() == 1 || (options.pixelArt && options.maxObjects == std::numeric_limits<int>::max());
     next(!settled || options.maxObjects < std::numeric_limits<int>::max() ? .3 : 1);

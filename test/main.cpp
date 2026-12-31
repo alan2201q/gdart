@@ -61,6 +61,47 @@ void checkColors(pix::Animation const& source, pix::Result const& r) {
     show("darks", zone[0]), show("middle", zone[1]), show("lights", zone[2]);
 }
 
+// Every pixel of the file in every frame, against what the objects show at that moment.
+void checkFrames(pix::Animation const& source, pix::Result const& r) {
+    int x1 = 1 << 30, y1 = 1 << 30, x2 = 0, y2 = 0;  // empty borders are cut off
+    for (auto const& image : source.frames) {
+        for (int i = 0; i < image.width * image.height; i++) {
+            if (image.rgba[i * 4 + 3] < 128) continue;
+            int x = i % image.width, y = i / image.width;
+            x1 = std::min(x1, x), y1 = std::min(y1, y), x2 = std::max(x2, x + 1), y2 = std::max(y2, y + 1);
+        }
+    }
+    std::vector<std::array<double, 3>> tones;
+    for (auto c : r.palette) tones.push_back(lab(c.r, c.g, c.b));
+    double same = 0, seen = 0, count = 0, worst = 0, sum = 0;
+    int time = 0, whole = 0;
+    for (size_t f = 0; f < source.frames.size(); f++) {
+        int now = time + source.delays[f] / 2;
+        size_t n = 0;
+        for (; n + 1 < r.delays.size() && now >= r.delays[n]; n++) now -= r.delays[n];
+        time += source.delays[f];
+        auto const& image = source.frames[f];
+        double wrong = 0, all = 0, equal = 0;
+        for (int y = y1; y < y2; y++) {
+            for (int x = x1; x < x2; x++) {
+                auto p = &image.rgba[(static_cast<size_t>(y) * image.width + x) * 4];
+                int c = r.pictures[n][(y - y1) * r.height / (y2 - y1) * r.width + (x - x1) * r.width / (x2 - x1)];
+                bool there = p[3] >= 128;
+                if (!there && c < 0) continue;
+                all++;
+                if (there != (c >= 0)) { wrong++, sum += .5; continue; }
+                auto const& have = r.palette[c];
+                equal += std::max({std::abs(have.r - p[0]), std::abs(have.g - p[1]), std::abs(have.b - p[2])}) <= 4;
+                auto want = lab(p[0], p[1], p[2]);
+                double off = std::hypot(tones[c][0] - want[0], tones[c][1] - want[1], tones[c][2] - want[2]);
+                sum += off, wrong += off > .05;
+            }
+        }
+        same += equal, seen += wrong, count += all, worst = std::max(worst, wrong * 100 / std::max(1., all)), whole += equal == all;
+    }
+    std::printf("\nFRAMES %zu: right color %.2f%%, visibly wrong %.2f%% (worst frame %.2f%%), off by %.4f, perfect frames %d\n", source.frames.size(), same * 100 / count, seen * 100 / count, worst, sum / count, whole);
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 7) return 2;
     std::string error;
@@ -239,6 +280,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     std::printf(" | turned %d, gaps %d, specks %.3f%%", turned, holes, real.empty() ? 0. : specks * 100. / real.size());
     checkColors(source, r);
+    if (std::getenv("PIXTEST_FRAMES")) checkFrames(source, r);
     std::printf(" | background %s%s\n", options.removeBackground ? "removed" : "kept", options.clearGaps ? ", gaps too" : "");
 
     int shown = std::min(frames, 6), zoom = std::max(1, 512 / std::max(r.width, r.height)), one = r.width * zoom, w = one * shown, h = r.height * zoom, stride = (w * 3 + 3) / 4 * 4;

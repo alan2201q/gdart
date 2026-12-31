@@ -158,9 +158,9 @@ void ImportPopup::showPage(bool advanced) {
     arrange();
 
     if (!advanced) {
-        addText(m_options.pixelArt ? "Quality" : "Detail", 171.f);
-        m_levelText = addValue(171.f);
-        if (m_options.pixelArt) addSlider(153.f, 0.f, 10.f, 0.f, m_options.quality, [this](SliderNode*, float value) {
+        addText(m_options.pixelArt ? "Quality" : "Detail", 172.f);
+        m_levelText = addValue(172.f);
+        if (m_options.pixelArt) addSlider(151.f, 0.f, 10.f, 0.f, m_options.quality, [this](SliderNode*, float value) {
             if (value > 9.7f) value = 10;  // easy to hit
             if (std::abs(value - m_options.quality) < .001f) return;
             m_options.quality = value;
@@ -168,7 +168,7 @@ void ImportPopup::showPage(bool advanced) {
             updateValues();
             changed();
         });
-        else addSlider(153.f, -3.f, 10.f, 0.f, m_level, [this](SliderNode*, float value) {
+        else addSlider(151.f, -3.f, 10.f, 0.f, m_level, [this](SliderNode*, float value) {
             if (std::abs(value - m_level) < .001f) return;
             m_level = value;
             m_auto = true;
@@ -176,21 +176,20 @@ void ImportPopup::showPage(bool advanced) {
             updateValues();
             changed();
         });
-        addText("Size in level", 130.f);
-        m_blocksText = addValue(130.f);
-        m_blocksSlider = addSlider(112.f, 1.f, 30.f, .5f, m_blocks, [this](SliderNode*, float value) {
+        addText("Size in level", 127.f);
+        m_blocksText = addValue(127.f);
+        m_blocksSlider = addSlider(106.f, 1.f, 30.f, .5f, m_blocks, [this](SliderNode*, float value) {
             if (value == m_blocks) return;
             m_blocks = value;  // the picture stays the same
             updateValues();
             showCount();
         });
-        addToggle("Remove background", 86.f, m_options.removeBackground);
+        addToggle("Pixel art", 82.f, m_options.pixelArt);
         updateValues();
         return;
     }
     float y = 175.f + kRow;
     auto next = [&y] { return y -= kRow; };
-    addToggle("Pixel art", next(), m_options.pixelArt);
     if (m_options.pixelArt) addPixelSize(next());
     else {
         m_autoToggle = addToggle("Choose for me", next(), m_auto);
@@ -200,6 +199,7 @@ void ImportPopup::showPage(bool advanced) {
     }
     addNumber("Max objects", "No limit", 0, 80000, next(), m_options.maxObjects);
     if (m_image && m_image->frames.size() > 1) addNumber("Max frames", "All", 0, 600, next(), m_options.maxFrames);
+    addToggle("Remove background", next(), m_options.removeBackground);
     if (m_options.removeBackground) addToggle("Clear gaps inside", next(), m_options.clearGaps);
 }
 
@@ -221,14 +221,14 @@ CCLabelBMFont* ImportPopup::addValue(float y) {
 }
 
 SliderNode* ImportPopup::addSlider(float y, float least, float most, float step, float value, SliderNode::SliderCallback moved) {
-    constexpr float scale = .85f;
+    constexpr float scale = .68f;
     auto slider = SliderNode::create(nullptr);
     slider->setMin(least);
     slider->setMax(most);
     slider->setSnapStep(step);
     slider->setValue(value);
     slider->setSlideCallback(std::move(moved));  // last, so setting it up does not count as a change
-    slider->setContentSize({(kRight - kLeft - 8.f) / scale, 10.f});
+    slider->setContentSize({(kRight - kLeft - 14.f) / scale, 10.f});
     slider->setScale(scale);
     slider->setPosition((kLeft + kRight) / 2, y);
     m_page->addChild(slider);
@@ -284,11 +284,11 @@ void ImportPopup::addPixelSize(float y) {
 
 CCMenuItemToggler* ImportPopup::addToggle(char const* text, float y, bool& value) {
     addText(text, y);
-    auto toggle = CCMenuItemExt::createTogglerWithStandardSprites(m_advanced ? .43f : .6f, [this, &value](CCMenuItemToggler*) {
+    auto toggle = CCMenuItemExt::createTogglerWithStandardSprites(m_advanced ? .36f : .55f, [this, &value](CCMenuItemToggler*) {
         value = !value;
-        if (&value == &m_options.pixelArt) {
+        if (&value == &m_options.pixelArt) m_fresh = true;
+        if (&value == &m_options.pixelArt || &value == &m_options.removeBackground) {
             // Other settings belong to it. The page cannot be replaced while its own button is still at work.
-            m_fresh = true;
             queueInMainThread([this, alive = m_alive] {
                 if (*alive) showPage(m_advanced);
             });
@@ -296,7 +296,7 @@ CCMenuItemToggler* ImportPopup::addToggle(char const* text, float y, bool& value
         changed();
     });
     toggle->toggle(value);
-    toggle->setPosition(kRight - (m_advanced ? 29.f : 12.f), y);
+    toggle->setPosition(kRight - (m_advanced ? 29.f : 10.f), y);
     m_pageMenu->addChild(toggle);
     return toggle;
 }
@@ -353,8 +353,7 @@ void ImportPopup::pick() {
             if (file->error.empty() && *progress < pix::kStop) {
                 file->grid = pix::findGrid(file->image);
                 file->sprites = pix::findSprites(file->image, file->grid);
-                file->flat = pix::flatBackground(file->image);
-                // Animations are mostly characters, with gaps between arms and legs. In a logo, gaps may be letters.
+                            // Animations are mostly characters, with gaps between arms and legs. In a logo, gaps may be letters.
                 file->gaps = file->grid.size > 0 ? pix::gapsInArt(file->image) : pix::gapsInside(file->image);
             }
             queueInMainThread([this, id, alive, file] {
@@ -377,7 +376,7 @@ void ImportPopup::loaded(std::shared_ptr<File> file) {
     if (!m_image->note.empty()) Notification::create(m_image->note, NotificationIcon::Info, 4.f)->show();
     m_result = nullptr;
     m_fresh = m_auto = true;
-    m_options.removeBackground = file->flat;
+    m_options.removeBackground = false;  // rarely perfect, so only for those who ask for it
     m_options.clearGaps = file->gaps;
     m_options.pixelArt = file->grid.size > 0;
     m_options.pixelSize = 0;

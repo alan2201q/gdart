@@ -42,7 +42,7 @@ protected:
         std::string error;
         pix::Grid grid;                  // only for pixel art
         std::vector<pix::Area> sprites;  // each on its own
-        bool flat = false, gaps = false;
+        bool gaps = false;
     };
     void loaded(std::shared_ptr<File> file);
     void selectPart();
