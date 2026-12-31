@@ -3,11 +3,11 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"id": "pixelimporter.plus",
-	"name": "Pixel Importer Plus",
-	"version": "v2.6.1",
+	"id": "zeronvi.gdart",
+	"name": "gdart",
+	"version": "v2.6.2",
 	"developer": "zeronvi",
-	"description": "Pick an image, a GIF or a video and get pixel art in the editor, with as few objects as possible.",
+	"description": "An engine that converts images, GIFs, or videos to GD.",
 	"tags": [
 		"editor"
 	],

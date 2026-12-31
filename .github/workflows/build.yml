@@ -23,5 +23,5 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: Pixel Importer Plus
+          name: gdart
           path: ${{ steps.build.outputs.build-output }}

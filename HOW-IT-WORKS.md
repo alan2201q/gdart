@@ -1,6 +1,6 @@
 # The gdART sauce
 
-How Pixel Importer Plus turns images, GIFs and videos into Geometry Dash objects without eating your whole object limit.
+How gdart turns images, GIFs and videos into Geometry Dash objects without eating your whole object limit.
 
 **The big idea:** don't place pixels. Paint overlapping rectangles, like layers of paper, and hide the mess underneath.
 

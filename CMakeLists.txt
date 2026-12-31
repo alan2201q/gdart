@@ -3,7 +3,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(PixelImporterPlus VERSION 2.6.1)
+project(gdart VERSION 2.6.2)
 
 add_library(${PROJECT_NAME} SHARED src/main.cpp src/ImportPopup.cpp src/ResizeBar.cpp src/Logo.cpp src/Place.cpp src/Converter.cpp src/Load.cpp src/Video.cpp)
 target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX)

@@ -35,7 +35,7 @@ static CCPoint freeSpot(CCNode* layer, CCSize size) {
     return spot;
 }
 
-class $modify(PixelPlusPauseLayer, EditorPauseLayer) {
+class $modify(GdartPauseLayer, EditorPauseLayer) {
     bool init(LevelEditorLayer* layer) {
         if (!EditorPauseLayer::init(layer)) return false;
 
