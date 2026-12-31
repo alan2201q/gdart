@@ -1,3 +1,4 @@
+
 # GitHub builds the mod from this code, so anyone can check that the file matches the source.
 name: Build
 
@@ -10,8 +11,8 @@ permissions:
 
 jobs:
   build:
-    name: Windows
-    runs-on: windows-latest
+    name: iOS
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -19,7 +20,7 @@ jobs:
         id: build
         uses: geode-sdk/build-geode-mod@main
         with:
-          target: Win64
+          target: iOS
 
       - uses: actions/upload-artifact@v7
         with:
