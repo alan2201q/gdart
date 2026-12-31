@@ -1169,7 +1169,7 @@ namespace {
             if (!used[n]) continue;
             auto tone = toHsv(fromLab(palette[n]));
             auto shown = fromHsv(tone);
-            auto same = std::find(out.palette.begin(), out.palette.end(), shown);
+            auto same = std::find_if(out.palette.begin(), out.palette.end(), [&](Color const& c) { return c == shown; });  // std::find does not compile for this type with MSVC 14.52
             merged[n] = static_cast<int>(same - out.palette.begin());
             if (same != out.palette.end()) continue;
             out.palette.push_back(shown);
