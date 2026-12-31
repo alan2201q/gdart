@@ -92,6 +92,25 @@ int wmain(int argc, wchar_t** argv) {
     options.simplify = argc > 7 ? _wtoi(argv[7]) : 0, options.autoLevel = argc > 8 ? static_cast<float>(_wtof(argv[8])) : 0;
     if (options.autoLevel == 0) options.autoLevel = pix::kManual;
     if (std::getenv("PIXTEST_STRAIGHT")) options.slopes = false;
+    // PIXTEST_ART: pixel art. auto, or the size of its pixels. PIXTEST_PART: x,y,w,h, or n for the nth sprite.
+    if (char const* art = std::getenv("PIXTEST_ART")) {
+        auto t = std::chrono::steady_clock::now();
+        auto grid = pix::findGrid(source);
+        auto sprites = pix::findSprites(source, grid);
+        std::printf("grid %.3f at %.2f, %.2f, %zu sprites, %lld ms | ", grid.size, grid.x, grid.y, sprites.size(), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count()));
+        if (!std::strcmp(art, "find")) return std::printf("\n"), 0;
+        if (_wtoi(argv[5]) == 3) options.clearGaps = pix::gapsInArt(source);
+        if (char const* quality = std::getenv("PIXTEST_QUALITY")) options.quality = static_cast<float>(std::atof(quality));
+        options.pixelArt = true, options.pixelSize = static_cast<float>(std::atof(art));
+        if (char const* part = std::getenv("PIXTEST_PART")) {
+            auto& p = options.part;
+            if (std::sscanf(part, "%d,%d,%d,%d", &p.x, &p.y, &p.w, &p.h) != 4) p = sprites.at(std::atoi(part));
+        }
+    }
+    if (char const* save = std::getenv("PIXTEST_RAW")) {
+        std::ofstream(save, std::ios::binary).write(reinterpret_cast<char const*>(source.frames[0].rgba.data()), static_cast<std::streamsize>(source.frames[0].rgba.size()));
+        return std::printf("%dx%d\n", source.frames[0].width, source.frames[0].height), 0;
+    }
     std::printf("read in %lld ms | ", static_cast<long long>(reading));
     if (argc > 9) options.maxFrames = _wtoi(argv[9]);
     auto start = std::chrono::steady_clock::now();
@@ -141,11 +160,39 @@ int wmain(int argc, wchar_t** argv) {
         exact &= pix::draw(r, f) == p;
     }
     int objects = static_cast<int>(r.rects.size());
+    if (std::getenv("PIXTEST_RECTS")) {
+        for (auto const& x : r.rects) std::printf("RECT %02x%02x%02x %d,%d %dx%d layer %d\n", r.palette[x.color].r, r.palette[x.color].g, r.palette[x.color].b, x.x, x.y, x.w, x.h, x.layer);
+        std::printf("light:");
+        for (int i = 0; i < static_cast<int>(r.pixels.size()); i++) std::printf("%s%02x", i % r.width ? "" : "\n", r.pixels[i] + 1);
+        std::printf("\n");
+    }
     bool fits = !options.maxObjects || objects + r.triggers <= options.maxObjects;
     std::printf("%dx%d -> %dx%d | colors %d, simplify %d | runs %d, objects %d | off by %.4f | layers %d | %lld ms | redraw %s | limit %s%s", source.frames[0].width,
         source.frames[0].height, r.width, r.height, r.shades, r.simplify, runs, objects, r.difference, r.rects.back().layer + 1, static_cast<long long>(ms),
         exact ? "exact" : "WRONG", fits ? "ok" : "EXCEEDED", r.reduced ? " (detail lowered)" : "");
     std::printf(" | bar%s, longest pause %.1f s", marks.c_str(), pause);
+    if (frames > 1 && std::getenv("PIXTEST_REUSE")) {
+        std::vector<std::vector<int>> unique;
+        std::string order;
+        double changed = 0, back = 0;
+        for (int f = 0; f < frames; f++) {
+            auto at = std::find(unique.begin(), unique.end(), r.pictures[f]);
+            order += " " + std::to_string(at - unique.begin());
+            if (at == unique.end()) unique.push_back(r.pictures[f]);
+            for (size_t i = 0; i < r.pixels.size(); i++) changed += r.pictures[f][i] != r.pictures[(f + 1) % frames][i];
+        }
+        size_t moving = 0;
+        for (size_t i = 0; i < r.pixels.size(); i++) {
+            bool any = false;
+            for (int f = 1; f < frames; f++) any |= r.pictures[f][i] != r.pictures[0][i];
+            moving += any;
+        }
+        std::vector<std::array<int, 5>> boxes;
+        for (auto const& x : r.rects) boxes.push_back({x.x, x.y, x.w, x.h, x.color});
+        std::sort(boxes.begin(), boxes.end());
+        back = static_cast<double>(boxes.size() - (std::unique(boxes.begin(), boxes.end()) - boxes.begin()));
+        std::printf("\nREUSE %zu different of %d frames:%s | %.1f%% of pixels change per frame, %.1f%% ever | %.0f objects are copies of another\n", unique.size(), frames, order.c_str(), changed * 100 / frames / r.pixels.size(), moving * 100. / r.pixels.size(), back);
+    }
     if (frames > 1) {
         int fixed = static_cast<int>(std::count_if(r.rects.begin(), r.rects.end(), [](pix::Rect const& x) { return x.set == 0; }));
         std::printf(" | frames %zu -> %d, %d ms -> %d ms, always there %d, triggers %d, sets %zu", source.frames.size(), frames,

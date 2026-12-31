@@ -26,11 +26,24 @@ namespace pix {
         std::string note;         // something the user should know, mostly empty
     };
 
+    // A part of the picture in its own pixels. Empty: all of it.
+    struct Area {
+        int x = 0, y = 0, w = 0, h = 0;
+        bool empty() const { return w <= 0 || h <= 0; }
+        bool operator==(Area const&) const = default;
+    };
+
+    // Where the pixels of enlarged pixel art are: how large each one is and where one of them starts. 0: there is no such grid.
+    struct Grid {
+        float size = 0, x = 0, y = 0;
+    };
+
     constexpr float kManual = -99;  // use the detail, colors and simplify that were set
 
     constexpr int kMostColors = 128;
     constexpr int kMostPixels = 1024;      // on the longest side of a still
     constexpr int kMostMoviePixels = 256;  // every frame costs memory, time and objects
+    constexpr int kMostMovieArt = 400;     // pixel art is never made smaller, so it gets more room
 
     struct Options {
         int detail = 64;       // pixels on the longest side
@@ -41,6 +54,10 @@ namespace pix {
         bool clearGaps = false;  // also inside, such as between legs. Would remove white letters from a logo on white.
         int simplify = 4;      // 0 to 20: drop objects that hardly change the picture
         float autoLevel = kManual;  // -3 to 10: choose detail, colors and simplify to match
+        Area part;             // only use this part
+        bool pixelArt = false;  // take every drawn pixel as it is, instead of detail, colors and simplify
+        float pixelSize = 0;   // of that art in the file, 0: find out
+        float quality = 10;    // of that art: 10 is exact, less joins similar colors and drops tiny details
         bool slopes = true;    // stills that are not pixel art may use squares turned by 45 degrees
     };
 
@@ -104,6 +121,7 @@ namespace pix {
         int detail = 0, colors = 0, simplify = 0;  // the settings that were used in the end
         int shades = 0;              // colors that can really be seen
         int blocks = 0;              // suggested size in the level
+        float pixelSize = 0;         // of the pixel art that was read, otherwise 0
         float difference = 0;        // to the original, 0 is identical
         std::string error;
     };
@@ -116,6 +134,12 @@ namespace pix {
     bool flatBackground(Animation const& source);
     // Whether closed in areas of the background color are gaps, such as between legs, rather than letters of a logo.
     bool gapsInside(Animation const& source);
+    // The same for pixel art: areas of a white or black background color are rather a shirt or an eye.
+    bool gapsInArt(Animation const& source);
+    // Finds the grid of pixel art, or only where it starts if the size is known.
+    Grid findGrid(Animation const& source, Area part = {}, float size = 0);
+    // What stands on its own on a plain background, such as the poses on a sprite sheet.
+    std::vector<Area> findSprites(Animation const& source, Grid const& grid);
     Image shrink(Image const& image, int longest);
     Result convert(Animation const& source, Options const& options, std::atomic<float>* progress = nullptr);
     // Draws the rectangles the way the game would. The outcome matches Result::pictures.

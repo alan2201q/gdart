@@ -22,6 +22,8 @@ public:
 protected:
     bool init(EditorUI* ui, geode::Function<void()> done);
 
+    // Without a file there is only the button to choose one. With it, the picture moves left and the settings appear.
+    void arrange();
     // The right half is either the simple page or the advanced one.
     void showPage(bool advanced);
     void addText(char const* text, float y);
@@ -30,10 +32,20 @@ protected:
     geode::TextInput* addNumber(char const* label, char const* empty, int least, int most, float y, int& value);
     CCMenuItemToggler* addToggle(char const* label, float y, bool& value);
     void updateValues();   // the words next to the sliders
+    void addPixelSize(float y);
     void showChosen();     // what auto mode picked, in the advanced fields
 
     void pick();
-    void loaded(std::shared_ptr<pix::Animation> image, std::string const& error);
+    // What is found out about a file while it is read.
+    struct File {
+        pix::Animation image;
+        std::string error;
+        pix::Grid grid;                  // only for pixel art
+        std::vector<pix::Area> sprites;  // each on its own
+        bool flat = false, gaps = false;
+    };
+    void loaded(std::shared_ptr<File> file);
+    void selectPart();
     void changed();        // settings changed: convert again after a short pause
     void refresh(float);   // starts a conversion in the background
     void finished(std::shared_ptr<pix::Result> result);
@@ -61,7 +73,10 @@ protected:
     ButtonSprite* m_pageSprite = nullptr;
     Logo* m_logo = nullptr;
 
-    std::shared_ptr<pix::Animation> m_image;
+    std::shared_ptr<File> m_file;
+    std::shared_ptr<pix::Animation> m_image;  // the one in m_file
+    CCNode *m_partButton = nullptr, *m_chooseButton = nullptr, *m_importButton = nullptr, *m_resizeButton = nullptr;
+    CCNode* m_panel = nullptr;  // behind the settings
     std::shared_ptr<pix::Result> m_result;
     // Background work reports back on the main thread and checks this first.
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);

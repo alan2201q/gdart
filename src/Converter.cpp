@@ -1,8 +1,10 @@
 #include "Converter.hpp"
+#include "PixelArt.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -217,6 +219,44 @@ namespace {
     float awayFrom(Color c, Color back) {
         float r = (c.r - back.r) / 255.f, g = (c.g - back.g) / 255.f, b = (c.b - back.b) / 255.f;
         return std::min(std::sqrt(distance(toLab(c), toLab(back))), std::sqrt((r * r + g * g + b * b) / 3));
+    }
+
+    // Colors closer than `least` become the more common one of them. Shades of a color may differ more than colors do.
+    void joinColors(std::vector<Image>& images, float least) {
+        std::map<uint32_t, size_t> amounts;
+        auto key = [](uint8_t const* p) { return static_cast<uint32_t>(p[0] | p[1] << 8 | p[2] << 16); };
+        for (auto const& image : images) {
+            for (size_t i = 0; i < image.rgba.size(); i += 4) {
+                if (image.rgba[i + 3] >= 128) amounts[key(&image.rgba[i])]++;
+            }
+        }
+        struct Tone {
+            uint32_t color;
+            size_t count;
+            Lab lab;
+        };
+        auto distance = [](Lab p, Lab q) {
+            p.a *= 2.2f, p.b *= 2.2f, q.a *= 2.2f, q.b *= 2.2f;
+            return pix::distance(p, q);
+        };
+        std::vector<Tone> tones, kept;
+        for (auto [c, n] : amounts) tones.push_back({c, n, toLab({static_cast<uint8_t>(c), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c >> 16)})});
+        std::stable_sort(tones.begin(), tones.end(), [](Tone const& a, Tone const& b) { return a.count > b.count; });
+        std::map<uint32_t, uint32_t> becomes;
+        for (auto const& t : tones) {
+            auto best = std::min_element(kept.begin(), kept.end(), [&](Tone const& a, Tone const& b) { return distance(a.lab, t.lab) < distance(b.lab, t.lab); });
+            bool const own = best == kept.end() || distance(best->lab, t.lab) > least * least;
+            becomes[t.color] = own ? t.color : best->color;
+            if (own) kept.push_back(t);
+        }
+        for (auto& image : images) {
+            for (size_t i = 0; i < image.rgba.size(); i += 4) {
+                auto p = &image.rgba[i];
+                if (p[3] < 128) continue;
+                uint32_t c = becomes[key(p)];
+                p[0] = static_cast<uint8_t>(c), p[1] = static_cast<uint8_t>(c >> 8), p[2] = static_cast<uint8_t>(c >> 16);
+            }
+        }
     }
 
     // Cuts off flat frames around the picture, such as a thin line along the edge, that would be taken for the background.
@@ -1463,11 +1503,14 @@ namespace {
         int level;
         int from, to;     // when it may be there
         int first, last;  // when it has to be there
-        bool always(int frames) const { return to - from + 1 >= frames; }
+        // Instead of the four above for objects that may come and go more than once: one bit for each frame.
+        uint64_t may = 0, must = 0;
+        bool always(int frames) const { return may ? std::popcount(may) >= frames : to - from + 1 >= frames; }
     };
+    constexpr int kMostScattered = 64;
 
     // Like cover(), but over all frames at once: takes the rectangle that covers the most in space and time first.
-    std::vector<Span> coverOverTime(std::vector<std::vector<int>> const& levels, int width, int own, bool thorough, Tally& tally, double weight) {
+    std::vector<Span> coverOverTime(std::vector<std::vector<int>> const& levels, int width, int own, bool thorough, bool scattered, Tally& tally, double weight) {
         int frames = static_cast<int>(levels.size()), height = static_cast<int>(levels[0].size()) / width;
         int x1 = width, y1 = height, x2 = -1, y2 = -1;
         for (auto const& level : levels) {
@@ -1530,9 +1573,13 @@ namespace {
                         else if (must[i] && together[i] > 0) together[i] = 0;
                     }
                 }
-                for (int strategy = 0; strategy < (thorough && length <= 3 ? 4 : 1); strategy++) {
+                for (int strategy = 0; strategy < (thorough && (length <= 3 || area * frames < 300000) ? 4 : 1); strategy++) {
                     for (auto const& b : coverOnce(together, w, h, 0, strategy)) {
                         int from = start, to = start + length - 1;
+                        if (scattered) {
+                            known.insert({b.x, b.y, b.w, b.h, 0, 0});
+                            continue;
+                        }
                         while (to - from + 1 < frames && fits((from + frames - 1) % frames, b)) {
                             if (--from < 0) from += frames, to += frames;
                         }
@@ -1543,37 +1590,49 @@ namespace {
                 }
             }
         }
-        auto gainOf = [&](std::array<int, 6> const& c) {
-            int gain = 0;
-            for (int n = c[4]; n <= c[5]; n++) {
-                auto const& sums = prefix[n % frames];
-                for (int y = c[1]; y < c[1] + c[3]; y++) gain += sums[static_cast<size_t>(y) * (w + 1) + c[0] + c[2]] - sums[static_cast<size_t>(y) * (w + 1) + c[0]];
+        std::vector<std::array<int, 6>> pool(known.begin(), known.end());
+        // When a scattered one fits at all.
+        std::vector<uint64_t> times64(scattered ? pool.size() : 0);
+        for (size_t n = 0; n < times64.size(); n++) {
+            for (int f = 0; f < frames; f++) times64[n] |= static_cast<uint64_t>(fits(f, {pool[n][0], pool[n][1], pool[n][2], pool[n][3]})) << f;
+        }
+        auto eachFrame = [&](int which, auto&& action) {
+            if (scattered) {
+                for (uint64_t bits = times64[which]; bits; bits &= bits - 1) action(std::countr_zero(bits));
             }
+            else for (int n = pool[which][4]; n <= pool[which][5]; n++) action(n % frames);
+        };
+        auto gainOf = [&](int which) {
+            auto const& c = pool[which];
+            int gain = 0;
+            eachFrame(which, [&](int f) {
+                auto const& sums = prefix[f];
+                for (int y = c[1]; y < c[1] + c[3]; y++) gain += sums[static_cast<size_t>(y) * (w + 1) + c[0] + c[2]] - sums[static_cast<size_t>(y) * (w + 1) + c[0]];
+            });
             return gain;
         };
-        std::vector<std::array<int, 6>> pool(known.begin(), known.end());
         std::priority_queue<std::pair<int, int>> queue;
-        for (int n = 0; n < static_cast<int>(pool.size()); n++) queue.push({gainOf(pool[n]), -n});
+        for (int n = 0; n < static_cast<int>(pool.size()); n++) queue.push({gainOf(n), -n});
         double const all = static_cast<double>(left);
         while (left && !queue.empty() && !tally.meter.stopped()) {
             auto [before, minus] = queue.top();
             queue.pop();
             auto const& c = pool[-minus];
-            int gain = gainOf(c);  // others may have covered some of it by now
+            int gain = gainOf(-minus);  // others may have covered some of it by now
             if (!gain) continue;
             if (gain < before && !queue.empty() && gain < queue.top().first) {
                 queue.push({gain, minus});
                 continue;
             }
-            for (int n = c[4]; n <= c[5]; n++) {
+            eachFrame(-minus, [&](int f) {
                 for (int y = c[1]; y < c[1] + c[3]; y++) {
-                    std::fill_n(open[n % frames].begin() + static_cast<size_t>(y) * w + c[0], c[2], char(0));
-                    recount(n % frames, y);
+                    std::fill_n(open[f].begin() + static_cast<size_t>(y) * w + c[0], c[2], char(0));
+                    recount(f, y);
                 }
-            }
+            });
             left -= gain;
             tally.add(weight * .3 * gain / all);
-            out.push_back({{c[0], c[1], c[2], c[3]}, own, c[4], c[5], c[4], c[5]});
+            out.push_back({{c[0], c[1], c[2], c[3]}, own, c[4], c[5], c[4], c[5], scattered ? times64[-minus] : 0, scattered ? times64[-minus] : 0});
         }
 
         // Later ones can make earlier ones unnecessary, or needed for a shorter time.
@@ -1586,11 +1645,24 @@ namespace {
             }
         };
         for (auto const& s : out) {
-            for (int n = s.from; n <= s.to; n++) each(s, n, [](int& t) { t++; });
+            for (uint64_t bits = s.may; bits; bits &= bits - 1) each(s, std::countr_zero(bits), [](int& t) { t++; });
+            for (int n = s.from; !s.may && n <= s.to; n++) each(s, n, [](int& t) { t++; });
         }
-        auto volume = [](Span const& s) { return static_cast<int64_t>(s.box.w) * s.box.h * (s.to - s.from + 1); };
+        auto volume = [](Span const& s) { return static_cast<int64_t>(s.box.w) * s.box.h * (s.may ? std::popcount(s.may) : s.to - s.from + 1); };
         std::stable_sort(out.begin(), out.end(), [&](Span const& a, Span const& b) { return volume(a) < volume(b); });
         std::erase_if(out, [&](Span& s) {
+            if (s.may) {
+                uint64_t needed = 0;
+                for (uint64_t bits = s.may; bits; bits &= bits - 1) {
+                    bool here = false;
+                    each(s, std::countr_zero(bits), [&](int& t) { here |= t < 2; });
+                    if (here) needed |= bits & (~bits + 1);
+                }
+                if (needed && s.always(frames)) return false;  // costs no group
+                for (uint64_t bits = s.may & ~needed; bits; bits &= bits - 1) each(s, std::countr_zero(bits), [](int& t) { t--; });
+                s.must = needed;
+                return !needed;
+            }
             int first = -1, last = -1;
             for (int n = s.from; n <= s.to; n++) {
                 bool needed = false;
@@ -1684,23 +1756,109 @@ namespace {
         std::stable_sort(out.rects.begin(), out.rects.end(), [](Rect const& a, Rect const& b) { return a.layer < b.layer; });
     }
 
+    // What toggling a set costs. `timeline` says which of the different frames is shown at each step.
+    int togglesOf(uint64_t visible, std::vector<int> const& timeline) {
+        int out = !(visible >> timeline[0] & 1);
+        for (size_t f = 0; f < timeline.size(); f++) out += (visible >> timeline[f] & 1) != (visible >> timeline[(f + 1) % timeline.size()] & 1);
+        return out;
+    }
+
+    // Like shareTimes(), for objects that may be there in any frames.
+    void shareScattered(Result& out, std::vector<Span> const& spans, std::vector<int> const& colorOf, std::vector<int> const& timeline) {
+        int const frames = static_cast<int>(out.pictures.size());
+        uint64_t const whole = frames == 64 ? ~uint64_t(0) : (uint64_t(1) << frames) - 1;
+        out.rects.clear();
+        std::vector<uint64_t> chosen{whole};
+        auto place = [&](Span const& s, size_t set) { out.rects.push_back({s.box.x, s.box.y, s.box.w, s.box.h, colorOf[s.level], s.level, static_cast<int>(set)}); };
+        // Many objects have the same needs.
+        std::map<std::pair<uint64_t, uint64_t>, std::vector<Span const*>> kinds;
+        for (auto const& s : spans) {
+            if (s.always(frames)) place(s, 0);
+            else kinds[{s.must, s.may}].push_back(&s);
+        }
+        std::set<uint64_t> wanted;
+        for (auto const& [times, list] : kinds) wanted.insert(times.first), wanted.insert(times.second);
+        for (int a = 0; a < frames; a++) {
+            uint64_t bits = 0;
+            for (int n = 0; n + 1 < frames; n++) wanted.insert(bits |= uint64_t(1) << (a + n) % frames);
+        }
+        auto suits = [](uint64_t set, std::pair<uint64_t, uint64_t> const& times) { return !(times.first & ~set) && !(set & ~times.second); };
+        auto worth = [&](uint64_t set) {
+            int count = 0;
+            for (auto const& [times, list] : kinds) count += suits(set, times) ? static_cast<int>(list.size()) : 0;
+            return count * 2 - togglesOf(set, timeline);
+        };
+        std::priority_queue<std::pair<int, uint64_t>> queue;
+        for (uint64_t set : wanted) {
+            if (int value = worth(set); value > 0) queue.push({value, set});
+        }
+        while (!queue.empty() && !kinds.empty()) {
+            auto [before, set] = queue.top();
+            queue.pop();
+            int value = worth(set);  // only gets less
+            if (value <= 0) continue;
+            if (value < before && !queue.empty() && value < queue.top().first) {
+                queue.push({value, set});
+                continue;
+            }
+            for (auto it = kinds.begin(); it != kinds.end();) {
+                if (!suits(set, it->first)) {
+                    ++it;
+                    continue;
+                }
+                for (auto s : it->second) place(*s, chosen.size());
+                it = kinds.erase(it);
+            }
+            chosen.push_back(set);
+        }
+        // The rest: several objects at times that exist already, or times of their own.
+        for (auto const& [times, list] : kinds) {
+            std::vector<size_t> parts;
+            uint64_t left = times.first;
+            while (left) {
+                size_t best = 0;
+                int most = 0;
+                for (size_t n = 1; n < chosen.size(); n++) {
+                    if (chosen[n] & ~times.second) continue;
+                    if (int count = std::popcount(chosen[n] & left); count > most) most = count, best = n;
+                }
+                if (!most) break;
+                left &= ~chosen[best];
+                parts.push_back(best);
+            }
+            if (left || (parts.size() - 1) * list.size() > static_cast<size_t>(togglesOf(times.first, timeline))) parts = {chosen.size()}, chosen.push_back(times.first);
+            for (auto s : list) {
+                for (size_t part : parts) place(*s, part);
+            }
+        }
+        out.sets.clear();
+        for (uint64_t set : chosen) {
+            out.sets.emplace_back(frames);
+            for (int f = 0; f < frames; f++) out.sets.back()[f] = set >> f & 1;
+        }
+        std::stable_sort(out.rects.begin(), out.rects.end(), [](Rect const& a, Rect const& b) { return a.layer < b.layer; });
+    }
+
     // One trigger starts everything, one starts the loop, and each frame has one that toggles what changes.
-    void countTriggers(Result& out) {
-        int frames = static_cast<int>(out.pictures.size());
-        out.triggers = frames + 2;
+    void countTriggers(Result& out, std::vector<int> const& timeline) {
+        size_t const steps = timeline.size();
+        out.triggers = static_cast<int>(steps) + 2;
         for (auto const& visible : out.sets) {
-            out.triggers += !visible[0];
-            for (int f = 0; f < frames; f++) out.triggers += visible[f] != visible[(f + 1) % frames];
+            out.triggers += !visible[timeline[0]];
+            for (size_t f = 0; f < steps; f++) out.triggers += visible[timeline[f]] != visible[timeline[(f + 1) % steps]];
         }
     }
 
     // Splits a movie into objects that each stay for as many frames as they fit.
     // The order of the colors is the same in all frames, which is what lets objects stay.
-    void composeOverTime(Result& out, std::vector<int> const& order, bool thorough, Meter meter) {
+    // How objects may be there: in one stretch of time, or whenever they fit. Which one is cheaper depends on the movie.
+    enum class Reuse { Unknown, Stretch, Scattered };
+
+    void composeDifferent(Result& out, std::vector<int> const& timeline, std::vector<int> const& order, bool thorough, Reuse& reuse, Meter meter) {
         int frames = static_cast<int>(out.pictures.size()), w = out.width, h = out.height, count = static_cast<int>(order.size());
         std::vector<int> rank(out.palette.size()), colorOf(count * 2ull);
         for (int n = 0; n < count; n++) rank[order[n]] = n, colorOf[n] = colorOf[n + count] = order[n];
-        auto build = [&](std::vector<std::vector<int>> const& levels, Meter part) {
+        auto build = [&](std::vector<std::vector<int>> const& levels, bool scattered, Meter part) {
             std::vector<std::vector<Span>> parts(count * 2ull);
             // The work for a color grows with the area it is spread over.
             std::vector<std::array<int, 4>> bounds(count * 2ull, {w, h, -1, -1});
@@ -1714,21 +1872,32 @@ namespace {
             auto weight = [&](int l) { return bounds[l][2] < 0 ? 0. : (bounds[l][2] - bounds[l][0] + 1.) * (bounds[l][3] - bounds[l][1] + 1.); };
             Tally tally{part, 1e-9};
             for (int l = 0; l < count * 2; l++) tally.total += weight(l);
-            parallel(count * 2, [&](int l) { parts[l] = coverOverTime(levels, w, l, thorough, tally, weight(l)); });
+            parallel(count * 2, [&](int l) { parts[l] = coverOverTime(levels, w, l, thorough, scattered, tally, weight(l)); });
             std::vector<Span> spans;
             for (auto const& part : parts) spans.insert(spans.end(), part.begin(), part.end());
-            shareTimes(out, spans, colorOf);
-            countTriggers(out);
+            scattered ? shareScattered(out, spans, colorOf, timeline) : shareTimes(out, spans, colorOf);
+            countTriggers(out, timeline);
         };
         std::vector<std::vector<int>> levels(frames);
         for (int f = 0; f < frames; f++) {
             for (int p : out.pictures[f]) levels[f].push_back(p < 0 ? -1 : rank[p]);
         }
-        build(levels, thorough ? meter.part(0, .4) : meter);
+        // Objects that can come back later need fewer of them. In long movies hardly anything does.
+        if (frames > kMostScattered) reuse = Reuse::Stretch;
+        auto const first = thorough ? meter.part(0, .4) : meter;
+        if (reuse == Reuse::Unknown) {
+            build(levels, false, first.part(0, .5));
+            auto other = out;
+            build(levels, true, first.part(.5, 1));
+            reuse = out.rects.size() + out.triggers <= other.rects.size() + other.triggers ? Reuse::Scattered : Reuse::Stretch;
+            if (reuse == Reuse::Stretch) out = std::move(other);
+        }
+        else build(levels, reuse == Reuse::Scattered, first);
+        bool const scattered = reuse == Reuse::Scattered;
         if (thorough) {
             auto plain = out;
             parallel(frames, [&](int f) { if (!meter.stopped()) levels[f] = movePatches(out.pictures[f], levels[f], w, h, count); }, meter.part(.4, .5));
-            build(levels, meter.part(.5, 1));
+            build(levels, scattered, meter.part(.5, 1));
             if (plain.rects.size() + plain.triggers <= out.rects.size() + out.triggers) out = std::move(plain);
         }
 
@@ -1753,6 +1922,26 @@ namespace {
             for (size_t i = from; i < to; i++) each(out.rects[i], [&](int& t) { t = std::max(t, out.rects[i].layer + 1); });
         }
         std::stable_sort(out.rects.begin(), out.rects.end(), [](Rect const& a, Rect const& b) { return a.layer < b.layer; });
+    }
+
+    // Many loops go back and forth or rest: a frame that comes again needs no new objects.
+    void composeOverTime(Result& out, std::vector<int> const& order, bool thorough, Reuse& reuse, Meter meter) {
+        std::vector<int> timeline;
+        Result different;
+        std::map<std::vector<int>, int> known;
+        for (auto const& picture : out.pictures) {
+            auto [it, fresh] = known.try_emplace(picture, static_cast<int>(different.pictures.size()));
+            if (fresh) different.pictures.push_back(picture);
+            timeline.push_back(it->second);
+        }
+        different.width = out.width, different.height = out.height, different.palette = out.palette;
+        composeDifferent(different, timeline, order, thorough, reuse, meter);
+        out.rects = std::move(different.rects), out.triggers = different.triggers;
+        out.sets.clear();
+        for (auto const& set : different.sets) {
+            out.sets.emplace_back();
+            for (int f : timeline) out.sets.back().push_back(set[f]);
+        }
     }
 
     // One order for all frames, found on a few of them.
@@ -1854,7 +2043,7 @@ namespace {
         for (auto const& c : out.palette) tones.push_back(toLab(c));
         // Even at 0 a little smoothing over time is needed, or the noise of GIF colors moves in every frame.
         auto targets = out.pictures;
-        smooth(out.pictures, out.width, out.height, tones, originals, options.simplify * 0.006f, 0.01f + options.simplify * 0.012f);
+        if (!options.pixelArt || options.simplify > 0) smooth(out.pictures, out.width, out.height, tones, originals, options.simplify * 0.006f, 0.01f + options.simplify * 0.012f);
         if (options.simplify > 0) {
             auto shared = common(out.pictures, 0, static_cast<int>(out.pictures.size()));
             for (auto& picture : out.pictures) ignoreSmallChanges(picture, shared, out.width, out.height, tones, options.simplify * 0.04f);
@@ -1867,15 +2056,17 @@ namespace {
         };
         if (stop()) return out;
         auto order = orderOf(out, thorough);
+        // With every pixel exact, whatever comes back is the very same again.
+        auto reuse = options.pixelArt && options.simplify == 0 ? Reuse::Scattered : Reuse::Unknown;
         meter.set(.2);
         // Fewer details also make the rest easier to pack, which reveals more to drop.
         for (int round = 0; options.simplify > 0 && round < (thorough ? 3 : 1); round++) {
-            composeOverTime(out, order, false, thorough ? meter.part(.2 + round * .1, .3 + round * .1) : meter.part(.2, .6));
+            composeOverTime(out, order, false, reuse, thorough ? meter.part(.2 + round * .1, .3 + round * .1) : meter.part(.2, .6));
             if (stop()) return out;
             if (!dropWeakOverTime(out, targets, tones, options.simplify * 0.04f)) break;
             joinFrames(out, &targets);
         }
-        composeOverTime(out, order, thorough, meter.part(thorough ? .5 : .6, 1));
+        composeOverTime(out, order, thorough, reuse, meter.part(thorough ? .5 : .6, 1));
         if (stop()) return out;
         out.pixels = out.pictures[0];
         finish(out, options);
@@ -1943,6 +2134,18 @@ namespace {
         delays = std::move(times);
     }
 
+    void cut(std::vector<Image>& frames, Area area) {
+        for (auto& image : frames) {
+            int x = std::clamp(area.x, 0, image.width - 1), y = std::clamp(area.y, 0, image.height - 1);
+            Image part{std::clamp(area.x + area.w - x, 1, image.width - x), std::clamp(area.y + area.h - y, 1, image.height - y), {}};
+            for (int n = 0; n < part.height; n++) {
+                auto row = image.rgba.begin() + (static_cast<ptrdiff_t>(y + n) * image.width + x) * 4;
+                part.rgba.insert(part.rgba.end(), row, row + static_cast<ptrdiff_t>(part.width) * 4);
+            }
+            image = std::move(part);
+        }
+    }
+
     // Cuts away what is transparent in all frames, so no detail is wasted on it.
     void crop(std::vector<Image>& frames) {
         int w = frames[0].width, h = frames[0].height, x1 = w, y1 = h, x2 = -1, y2 = -1;
@@ -1997,17 +2200,45 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
     if (options.maxObjects < 1) options.maxObjects = std::numeric_limits<int>::max();
     if (options.maxFrames < 1) options.maxFrames = std::numeric_limits<int>::max();
 
-    auto images = source.frames;
+    std::vector<Image> images;
+    float pixelSize = 0;
+    if (options.pixelArt) {
+        // The part alone tells best. If there is too little in it, the whole picture helps.
+        auto grid = findGrid(source, options.part, options.pixelSize);
+        if (grid.size <= 0 && !options.part.empty()) grid = findGrid(source);
+        if (grid.size <= 0) {
+            failed.error = "No pixel grid found. Set the pixel size in Advanced.";
+            return failed;
+        }
+        auto const area = options.part.empty() ? Area{0, 0, source.frames[0].width, source.frames[0].height} : options.part;
+        if (std::max(area.w, area.h) / grid.size > (source.frames.size() > 1 ? kMostMovieArt : kMostPixels)) {
+            failed.error = "Too many pixels. Select a smaller part.";
+            return failed;
+        }
+        images = readCells(source, options.part, grid);
+        pixelSize = grid.size;
+        float const lower = 10 - std::clamp(options.quality, 0.f, 10.f);
+        options.simplify = static_cast<int>(std::ceil(lower * 1.2f - .01f));
+        options.detail = kMostPixels, options.colors = kMostColors, options.autoLevel = kManual, options.slopes = false;
+    }
+    else {
+        images = source.frames;
+        if (!options.part.empty()) cut(images, options.part);
+    }
     auto delays = source.delays;
     delays.resize(images.size(), 100);
     smoothLoop(images, delays);
     limitFrames(images, delays, options.maxFrames);
     int scale = 0;
-    for (auto const& image : images) scale = std::gcd(scale, pixelArtScale(image));
+    for (auto const& image : images) scale = options.pixelArt ? 1 : std::gcd(scale, pixelArtScale(image));
     if (scale > 1) {
         for (auto& image : images) image = enlargedBack(image, scale);
     }
-    if (options.removeBackground) cutFrames(images), removeBackground(images, options.clearGaps, scale <= 1);
+    if (options.pixelArt) {
+        if (options.removeBackground) clearCells(images, source, options.clearGaps);
+        if (options.quality < 10) joinColors(images, (10 - std::max(options.quality, 0.f)) * .011f);
+    }
+    else if (options.removeBackground) cutFrames(images), removeBackground(images, options.clearGaps, scale <= 1);
     crop(images);
     // Decisions are made on the busiest of a few frames. The first one may be empty or fading in.
     int busiest = 0;
@@ -2057,8 +2288,10 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
     };
     auto fits = [&](Result const& r, double slack) { return static_cast<double>(r.rects.size() + r.triggers) <= options.maxObjects * slack; };
     int full = std::min(options.detail, std::max(images[0].width, images[0].height)), detail = full;
-    next(images.size() > 1 || options.maxObjects < std::numeric_limits<int>::max() ? .3 : 1);
-    auto result = make(detail, images.size() == 1);
+    // Pixel art without a limit has only one possible size, so there is nothing to try first.
+    bool const settled = images.size() == 1 || (options.pixelArt && options.maxObjects == std::numeric_limits<int>::max());
+    next(!settled || options.maxObjects < std::numeric_limits<int>::max() ? .3 : 1);
+    auto result = make(detail, settled);
     // The size was chosen by looking at one frame. If the whole movie turns out far more expensive, a smaller one is the better deal.
     double const fair = 1000 * std::pow(1.6, std::clamp(options.autoLevel, -3.f, 10.f) - 1);
     while (!still && options.autoLevel > kManual && result.error.empty() && detail > 80 && result.rects.size() > fair) {
@@ -2066,7 +2299,7 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
         next(.3);
         result = make(detail, false);
     }
-    if (result.error.empty() && fits(result, 1.06) && images.size() > 1) next(1), result = make(detail, true);
+    if (result.error.empty() && fits(result, 1.06) && !settled) next(1), result = make(detail, true);
     while (result.error.empty() && !fits(result, 1)) {
         // Find the most detail that fits with quick tries, then do that one properly.
         // Quick tries need a few percent more objects than the proper one.
@@ -2098,6 +2331,7 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
     }
     bar.set(1);
     result.reduced = detail < full;
+    result.pixelSize = pixelSize;
     if (result.error.empty()) {
         result.difference = 0;
         int total = std::max(1, std::accumulate(delays.begin(), delays.end(), 0)), samples = images.size() > 1 ? 6 : 1;

@@ -1,6 +1,7 @@
 #include "ImportPopup.hpp"
 #include "Place.hpp"
 #include "ResizeBar.hpp"
+#include "SelectPopup.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,7 @@ namespace {
     constexpr float kLeft = 176.f, kRight = 338.f;  // the settings
     CCPoint const kPreviewMiddle{88.f, 113.f};
     constexpr float kBarWidth = kRight - kLeft, kBarHeight = 6.f;
+    constexpr float kRow = 14.6f;                   // on the advanced page
     constexpr int kMany = 40000;                    // objects that make most PCs slow
 }
 
@@ -40,6 +42,7 @@ bool ImportPopup::init(EditorUI* ui, Function<void()> done) {
     m_ui = ui;
     m_done = std::move(done);
     m_level = std::clamp(Mod::get()->getSavedValue<float>("auto-detail", 6.f), -3.f, 10.f);
+    m_options.quality = std::clamp(Mod::get()->getSavedValue<float>("pixel-quality", 10.f), 0.f, 10.f);
     // The logo sits on the top edge of the window.
     m_logo = Logo::create(92.f);
     if (m_logo) {
@@ -59,7 +62,7 @@ bool ImportPopup::init(EditorUI* ui, Function<void()> done) {
         return panel;
     };
     m_frame = addPanel(kPreviewMiddle, kPreview, 110);
-    addPanel({(kLeft + kRight) / 2, kPreviewMiddle.y}, kRight - kLeft + 18.f, 60);
+    m_panel = addPanel({(kLeft + kRight) / 2, kPreviewMiddle.y}, kRight - kLeft + 18.f, 60);
     auto hint = CCLabelBMFont::create("Pick an image,\nGIF or video", "chatFont.fnt", 120.f, kCCTextAlignmentCenter);
     hint->setOpacity(150);
     hint->setScale(.8f);
@@ -107,18 +110,35 @@ bool ImportPopup::init(EditorUI* ui, Function<void()> done) {
         m_buttonMenu->addChild(button);
         return sprite;
     };
-    bool resize = ResizeBar::canResize(ui);
-    addButton("Choose file", "GJ_button_05.png", resize ? 66.f : 88.f, 22.f, .62f, [this] { pick(); });
-    addButton("Import", "GJ_button_01.png", resize ? 290.f : 257.f, 22.f, .7f, [this] { import(); });
-    if (resize) addButton("Resize selected", "GJ_button_05.png", 182.f, 22.f, .55f, [this] {
+    m_chooseButton = addButton("Choose file", "GJ_button_05.png", 0.f, 22.f, .62f, [this] { pick(); })->getParent();
+    m_importButton = addButton("Import", "GJ_button_01.png", 0.f, 22.f, .7f, [this] { import(); })->getParent();
+    if (ResizeBar::canResize(ui)) m_resizeButton = addButton("Resize selected", "GJ_button_05.png", 0.f, 22.f, .55f, [this] {
         auto done = std::move(m_done);
         this->onClose(nullptr);
         if (done) done();
-    });
+    })->getParent();
     m_pageSprite = addButton("Advanced", "GJ_button_05.png", kWidth - 38.f, kHeight - 16.f, .42f, [this] { showPage(!m_advanced); });
+
+    m_partButton = addButton("Select part", "GJ_button_05.png", 52.f, kHeight - 16.f, .42f, [this] { selectPart(); })->getParent();
 
     showPage(false);
     return true;
+}
+
+void ImportPopup::arrange() {
+    bool const ready = m_image != nullptr;
+    float const settings = ready ? (kLeft + kRight) / 2 : kWidth / 2;
+    m_frame->setPosition(ready ? kPreviewMiddle : ccp(kWidth / 2, kPreviewMiddle.y));
+    m_frame->setContentSize({(ready ? kPreview : 210.f) * 2, kPreview * 2});
+    m_hint->setPosition(ready ? kPreviewMiddle : ccp(kWidth / 2, kPreviewMiddle.y));
+    m_status->setPositionX(settings);
+    m_bar->setPositionX(settings);
+    for (CCNode* node : std::initializer_list<CCNode*>{m_panel, m_page, m_pageMenu, m_importButton, m_pageSprite->getParent()}) node->setVisible(ready);
+    // Most files are one picture. With several sprites it is likely that only one of them is wanted.
+    m_partButton->setVisible(ready && (m_advanced || (m_image->frames.size() == 1 && m_file->sprites.size() > 1)));
+    m_importButton->setPositionX(m_resizeButton ? 290.f : 257.f);
+    m_chooseButton->setPositionX(ready ? (m_resizeButton ? 66.f : 88.f) : m_resizeButton ? 122.f : kWidth / 2);
+    if (m_resizeButton) m_resizeButton->setPositionX(ready ? 182.f : 236.f);
 }
 
 void ImportPopup::showPage(bool advanced) {
@@ -135,11 +155,20 @@ void ImportPopup::showPage(bool advanced) {
     m_pageMenu->setPosition(0.f, 0.f);
     m_mainLayer->addChild(m_pageMenu);
     m_pageSprite->setString(advanced ? "Simple" : "Advanced");
+    arrange();
 
     if (!advanced) {
-        addText("Detail", 171.f);
+        addText(m_options.pixelArt ? "Quality" : "Detail", 171.f);
         m_levelText = addValue(171.f);
-        addSlider(153.f, -3.f, 10.f, 0.f, m_level, [this](SliderNode*, float value) {
+        if (m_options.pixelArt) addSlider(153.f, 0.f, 10.f, 0.f, m_options.quality, [this](SliderNode*, float value) {
+            if (value > 9.7f) value = 10;  // easy to hit
+            if (std::abs(value - m_options.quality) < .001f) return;
+            m_options.quality = value;
+            Mod::get()->setSavedValue<float>("pixel-quality", value);
+            updateValues();
+            changed();
+        });
+        else addSlider(153.f, -3.f, 10.f, 0.f, m_level, [this](SliderNode*, float value) {
             if (std::abs(value - m_level) < .001f) return;
             m_level = value;
             m_auto = true;
@@ -159,13 +188,19 @@ void ImportPopup::showPage(bool advanced) {
         updateValues();
         return;
     }
-    m_autoToggle = addToggle("Choose for me", 174.f, m_auto);
-    m_detailInput = addNumber("Pixels", "64", 4, pix::kMostPixels, 157.5f, m_options.detail);
-    m_colorsInput = addNumber("Colors", "16", 1, pix::kMostColors, 141.f, m_options.colors);
-    m_simplifyInput = addNumber("Simplify (0-20)", "4", 0, 20, 124.5f, m_options.simplify);
-    addNumber("Max objects", "No limit", 0, 80000, 108.f, m_options.maxObjects);
-    addNumber("Max frames", "All", 0, 600, 91.5f, m_options.maxFrames);
-    addToggle("Clear gaps inside", 75.f, m_options.clearGaps);
+    float y = 175.f + kRow;
+    auto next = [&y] { return y -= kRow; };
+    addToggle("Pixel art", next(), m_options.pixelArt);
+    if (m_options.pixelArt) addPixelSize(next());
+    else {
+        m_autoToggle = addToggle("Choose for me", next(), m_auto);
+        m_detailInput = addNumber("Pixels", "64", 4, pix::kMostPixels, next(), m_options.detail);
+        m_colorsInput = addNumber("Colors", "16", 1, pix::kMostColors, next(), m_options.colors);
+        m_simplifyInput = addNumber("Simplify (0-20)", "4", 0, 20, next(), m_options.simplify);
+    }
+    addNumber("Max objects", "No limit", 0, 80000, next(), m_options.maxObjects);
+    if (m_image && m_image->frames.size() > 1) addNumber("Max frames", "All", 0, 600, next(), m_options.maxFrames);
+    if (m_options.removeBackground) addToggle("Clear gaps inside", next(), m_options.clearGaps);
 }
 
 void ImportPopup::addText(char const* text, float y) {
@@ -203,7 +238,7 @@ SliderNode* ImportPopup::addSlider(float y, float least, float most, float step,
 TextInput* ImportPopup::addNumber(char const* text, char const* empty, int least, int most, float y, int& value) {
     addText(text, y);
     auto input = TextInput::create(110.f, empty);
-    input->setScale(.52f);
+    input->setScale(.46f);
     input->setPosition(kRight - 29.f, y);
     input->setCommonFilter(CommonFilter::Uint);
     input->setMaxCharCount(5);
@@ -226,10 +261,38 @@ TextInput* ImportPopup::addNumber(char const* text, char const* empty, int least
     return input;
 }
 
+// How large the pixels of the art are in the file, for when they are not recognized.
+void ImportPopup::addPixelSize(float y) {
+    addText("Pixel size in file", y);
+    auto input = TextInput::create(110.f, "Auto");
+    input->setScale(.46f);
+    input->setPosition(kRight - 29.f, y);
+    input->setCommonFilter(CommonFilter::UFloat);
+    input->setMaxCharCount(6);
+    if (m_options.pixelSize > 0) input->setString(fmt::format("{:g}", m_options.pixelSize));
+    input->setCallback([this](std::string const& typed) {
+        auto number = numFromString<float>(typed);
+        if (!number && !typed.empty()) return;  // still typing
+        float next = number && number.unwrap() >= 1 ? std::min(number.unwrap(), 512.f) : 0;
+        if (next == m_options.pixelSize) return;
+        m_options.pixelSize = next;
+        m_fresh = true;
+        changed();
+    });
+    m_page->addChild(input);
+}
+
 CCMenuItemToggler* ImportPopup::addToggle(char const* text, float y, bool& value) {
     addText(text, y);
-    auto toggle = CCMenuItemExt::createTogglerWithStandardSprites(m_advanced ? .48f : .6f, [this, &value](CCMenuItemToggler*) {
+    auto toggle = CCMenuItemExt::createTogglerWithStandardSprites(m_advanced ? .43f : .6f, [this, &value](CCMenuItemToggler*) {
         value = !value;
+        if (&value == &m_options.pixelArt) {
+            // Other settings belong to it. The page cannot be replaced while its own button is still at work.
+            m_fresh = true;
+            queueInMainThread([this, alive = m_alive] {
+                if (*alive) showPage(m_advanced);
+            });
+        }
         changed();
     });
     toggle->toggle(value);
@@ -242,7 +305,9 @@ void ImportPopup::updateValues() {
     if (m_levelText) {
         char const* words[] = {"Bare minimum", "Lowest", "Very low", "Low", "Medium", "High", "Very high", "Maximum"};
         int word = m_level < -1.f ? 0 : m_level < 1.f ? 1 : m_level < 2.5f ? 2 : m_level < 4.5f ? 3 : m_level < 6.5f ? 4 : m_level < 8.f ? 5 : m_level < 9.5f ? 6 : 7;
-        m_levelText->setString(m_auto ? words[word] : "Custom");
+        std::string text = m_auto ? words[word] : "Custom";
+        if (float q = m_options.quality; m_options.pixelArt) text = q >= 10 ? "Pixel perfect" : q >= 7.5f ? "Very high" : q >= 5 ? "High" : q >= 2.5f ? "Medium" : "Low";
+        m_levelText->setString(text.c_str());
         m_levelText->limitLabelWidth(80.f, .36f, .1f);
     }
     if (m_blocksText) {
@@ -255,7 +320,7 @@ void ImportPopup::showChosen() {
     m_options.detail = std::clamp(m_result->detail, 4, pix::kMostPixels);
     m_options.colors = m_result->colors;
     m_options.simplify = m_result->simplify;
-    if (!m_advanced) return;
+    if (!m_advanced || !m_detailInput) return;
     m_filling = true;
     m_detailInput->setString(std::to_string(m_options.detail));
     m_colorsInput->setString(std::to_string(m_options.colors));
@@ -268,7 +333,7 @@ void ImportPopup::pick() {
     file::FilePickOptions options;
     file::FilePickOptions::Filter filter;
     filter.description = "Images, GIFs and videos";
-    for (auto kind : {"*.gif", "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.mp4", "*.webm", "*.mov", "*.m4v", "*.mkv"}) filter.files.insert(kind);
+    for (auto kind : {"*.gif", "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.mp4", "*.webm", "*.mov", "*.m4v", "*.mkv"}) filter.files.insert(kind);
     options.filters.push_back(std::move(filter));
     m_picker.spawn(file::pick(file::PickMode::OpenFile, std::move(options)), [this](file::PickResult picked) {
         if (!picked) return setStatus(picked.unwrapErr(), {255, 120, 120});
@@ -283,31 +348,58 @@ void ImportPopup::pick() {
         auto progress = m_reading = startBar("Reading the file");
         int id = ++m_loadID;
         std::thread([this, id, progress, alive = m_alive, wide = path->native()] {
-            auto error = std::make_shared<std::string>();
-            auto image = std::make_shared<pix::Animation>(pix::load(wide, *error, progress.get()));
-            queueInMainThread([this, id, alive, image, error] {
-                if (*alive && id == m_loadID) loaded(image, *error);
+            auto file = std::make_shared<File>();
+            file->image = pix::load(wide, file->error, progress.get());
+            if (file->error.empty() && *progress < pix::kStop) {
+                file->grid = pix::findGrid(file->image);
+                file->sprites = pix::findSprites(file->image, file->grid);
+                file->flat = pix::flatBackground(file->image);
+                // Animations are mostly characters, with gaps between arms and legs. In a logo, gaps may be letters.
+                file->gaps = file->grid.size > 0 ? pix::gapsInArt(file->image) : pix::gapsInside(file->image);
+            }
+            queueInMainThread([this, id, alive, file] {
+                if (*alive && id == m_loadID) loaded(file);
             });
         }).detach();
     });
 }
 
-void ImportPopup::loaded(std::shared_ptr<pix::Animation> image, std::string const& error) {
+void ImportPopup::loaded(std::shared_ptr<File> file) {
     m_loading = false;
+    auto const& error = file->error;
     if (!error.empty()) {
         if (!m_image || !m_stale) return setStatus(error, {255, 120, 120});
         Notification::create(error, NotificationIcon::Error, 3.f)->show();
         return refresh(0.f);  // back to the file before
     }
-    m_image = std::move(image);
+    m_file = file;
+    m_image = std::shared_ptr<pix::Animation>(file, &file->image);
     if (!m_image->note.empty()) Notification::create(m_image->note, NotificationIcon::Info, 4.f)->show();
     m_result = nullptr;
     m_fresh = m_auto = true;
-    m_options.removeBackground = pix::flatBackground(*m_image);
-    // Animations are mostly characters, with gaps between arms and legs. In a logo, gaps may be letters.
-    m_options.clearGaps = pix::gapsInside(*m_image);
+    m_options.removeBackground = file->flat;
+    m_options.clearGaps = file->gaps;
+    m_options.pixelArt = file->grid.size > 0;
+    m_options.pixelSize = 0;
+    m_options.part = {};
+    if (m_options.pixelArt && m_image->frames.size() == 1 && file->sprites.size() > 1) {
+        Notification::create(fmt::format("Found {} sprites. Use Select part to pick one.", file->sprites.size()), NotificationIcon::Info, 4.f)->show();
+    }
     showPage(m_advanced);
     refresh(0.f);
+}
+
+void ImportPopup::selectPart() {
+    if (!m_image || m_loading) return;
+    pix::Grid grid;
+    if (m_options.pixelArt) grid = m_options.pixelSize > 0 ? pix::findGrid(*m_image, {}, m_options.pixelSize) : m_file->grid;
+    auto popup = SelectPopup::create(m_image, grid, m_file->sprites, m_options.part, [this, alive = m_alive](pix::Area part) {
+        if (!*alive || part == m_options.part) return;
+        m_options.part = part;
+        m_fresh = true;
+        changed();
+    });
+    if (popup) popup->show();
 }
 
 void ImportPopup::changed() {
@@ -349,7 +441,7 @@ void ImportPopup::finished(std::shared_ptr<pix::Result> result) {
     m_result = result->error.empty() ? result : nullptr;
     showPreview();
     if (!m_result) return setStatus(result->error, {255, 120, 120});
-    if (m_auto) showChosen();
+    if (m_auto && !m_options.pixelArt) showChosen();
     if (m_fresh) {
         // Small enough to see all of it above the ground while playing.
         m_fresh = false;

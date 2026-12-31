@@ -453,6 +453,17 @@ namespace {
     }
 }
 
+Image decodeVp8(uint8_t const* data, size_t size) {
+    Decoder decoder(false);
+    auto image = decoder.decode(data, size);
+    if (!image) return {};
+    Planes in;
+    in.y = image->planes[VPX_PLANE_Y], in.u = image->planes[VPX_PLANE_U], in.v = image->planes[VPX_PLANE_V];
+    in.yStride = image->stride[VPX_PLANE_Y], in.uvStride = image->stride[VPX_PLANE_U];
+    in.width = image->d_w, in.height = image->d_h;
+    return toImage(in, in.width, in.height);
+}
+
 bool isVideo(std::wstring const& path) {
     auto dot = path.find_last_of(L'.');
     if (dot == std::wstring::npos) return false;

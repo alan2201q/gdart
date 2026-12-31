@@ -14,6 +14,7 @@ namespace {
     constexpr float kLongest = 200.f;
     // Tiny overlap, so no hairlines show between neighbors.
     constexpr float kOverlap = 0.06f;
+    constexpr int kFirstGroup = 1000;
 
     float unitOf(pix::Result const& picture, float blocks) {
         return blocks * kBlock / std::max(picture.width, picture.height);
@@ -30,6 +31,25 @@ namespace {
 
     int turnedPieces(float length, float unit) {
         return std::max(1, static_cast<int>(std::ceil(length * unit / kLongest)));
+    }
+
+    // Groups that must not be given out: the low ones, which people use for their own things, and those that a trigger
+    // refers to without anything being in them yet. The game itself skips those with objects.
+    std::unordered_set<int> reservedGroups(LevelEditorLayer* layer) {
+        std::unordered_set<int> out;
+        for (int n = 1; n < kFirstGroup; n++) out.insert(n);
+        for (auto object : CCArrayExt<GameObject*>(layer->m_objects)) {
+            auto trigger = typeinfo_cast<EffectGameObject*>(object);
+            if (!trigger) continue;
+            out.insert({trigger->m_targetGroupID, trigger->m_centerGroupID, trigger->m_targetModCenterID, trigger->m_rotationTargetID});
+            if (auto chance = typeinfo_cast<ChanceTriggerGameObject*>(object)) {
+                for (auto const& one : chance->m_chanceObjects) out.insert(one.m_groupID);
+            }
+            if (auto spawn = typeinfo_cast<SpawnTriggerGameObject*>(object)) {
+                for (auto const& one : spawn->m_remapObjects) out.insert({one.m_groupID, one.m_chance});
+            }
+        }
+        return out;
     }
 
     // All colors are made from one pure red channel: turn the hue, scale saturation and brightness.
@@ -65,7 +85,7 @@ namespace pix {
 
         int channel = layer->getNextColorChannel();
         if (channel < 1 || channel > 999) return Err("This level has no free color channel left.");
-        std::unordered_set<int> taken;
+        auto taken = reservedGroups(layer);
         bool enough = true;
         auto newGroup = [&] {
             int group = layer->getNextFreeGroupID(taken);
@@ -149,13 +169,12 @@ namespace pix {
             // One trigger waits for the player. It hides all later frames and starts the loop. The loop shows the first frame
             // and starts every other one at its own time, so rounding never adds up and the speed stays that of the GIF.
             float x = std::max(15.f, left - 600.f), y = std::max(bottom + picture.height * unit, 300.f) + 60.f;
-            int written = 0, across = std::max(25, picture.triggers / 40);  // videos can need thousands
             auto trigger = [&](std::string const& what, int in) {
-                // 62 spawn triggered, 87 multi trigger. In rows above the picture.
-                fmt::format_to(std::back_inserter(objects), "1,{},2,{:.1f},3,{:.1f},36,1", what.substr(0, 4), in ? left + 15.f + written % across * 15.f : x, y + (in ? written / across * 15.f : 0.f));
-                if (in) fmt::format_to(std::back_inserter(objects), ",57,{},62,1,87,1", in);
+                // 62 spawn triggered, 87 multi trigger, 20 editor layer. Where these are makes no difference, so all of them
+                // sit in one spot next to the first one, on a layer of their own.
+                fmt::format_to(std::back_inserter(objects), "1,{},2,{:.1f},3,{:.1f},36,1", what.substr(0, 4), in ? x + kBlock : x, y);
+                if (in) fmt::format_to(std::back_inserter(objects), ",57,{},62,1,87,1,20,{}", in, hidden + 1);
                 objects += what.substr(4) + ";";
-                written += in != 0;
             };
             auto toggle = [&](int set, bool on, int in) { trigger(fmt::format("1049,51,{}{}", setGroups[set], on ? ",56,1" : ""), in); };
             // The game looks at triggers 240 times a second. Aiming between two of these moments always hits the same one.

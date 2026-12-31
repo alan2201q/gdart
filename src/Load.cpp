@@ -1,5 +1,6 @@
 #include "Converter.hpp"
 #include "Video.hpp"
+#include "WebP.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -10,6 +11,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 
 using Microsoft::WRL::ComPtr;
 
@@ -84,7 +87,6 @@ namespace {
 }
 
     // Windows' own decoder: PNG, JPG, BMP, GIF and whatever else is installed.
-    // WebP needs an extension that some Windows editions lack, and the game cannot decode it either.
     Animation load(std::wstring const& path, std::string& error, std::atomic<float>* progress) {
         struct Com {
             HRESULT started = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -93,6 +95,20 @@ namespace {
             }
         } com;
         if (isVideo(path)) return loadVideo(path, error, progress);
+        constexpr UINT kMost = 2048;  // far more than any result needs
+        {
+            std::ifstream stream(std::filesystem::path(path), std::ios::binary);
+            std::vector<uint8_t> file(16);
+            stream.read(reinterpret_cast<char*>(file.data()), 16);
+            if (stream && isWebP(file)) {
+                file.resize(static_cast<size_t>(std::filesystem::file_size(path)));
+                stream.seekg(0);
+                stream.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(file.size()));
+                auto image = readWebP(file, error);
+                if (!error.empty()) return {};
+                return {{shrink(image, kMost)}, {0}};
+            }
+        }
         ComPtr<IWICImagingFactory> factory;
         if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
             error = "Windows image support did not start.";
@@ -102,9 +118,7 @@ namespace {
         ComPtr<IWICBitmapFrameDecode> frame;
         if (FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
             FAILED(decoder->GetFrame(0, &frame))) {
-            auto dot = path.find_last_of(L'.');
-            bool webp = dot != std::wstring::npos && _wcsicmp(path.c_str() + dot, L".webp") == 0;
-            error = webp ? "This PC cannot read WebP. Save it as PNG or GIF first." : "This file could not be read as an image.";
+            error = "This file could not be read as an image.";
             return {};
         }
         GUID kind{};
@@ -120,7 +134,6 @@ namespace {
             return {};
         }
         ComPtr<IWICBitmapSource> source = frame;
-        constexpr UINT kMost = 2048;  // far more than any result needs
         if (std::max(width, height) > kMost) {
             double ratio = static_cast<double>(kMost) / std::max(width, height);
             ComPtr<IWICBitmapScaler> scaler;
