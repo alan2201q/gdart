@@ -3,7 +3,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(gdart VERSION 2.8.1)
+project(gdart VERSION 2.8.2)
 
 add_library(${PROJECT_NAME} SHARED src/main.cpp src/ImportPopup.cpp src/SelectPopup.cpp src/ResizeBar.cpp src/Logo.cpp src/Place.cpp src/Converter.cpp src/PixelArt.cpp src/Load.cpp src/WebP.cpp src/Video.cpp)
 target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX)

@@ -1059,9 +1059,58 @@ namespace {
         }
     }
 
+    // Stems, wires and the like: thin, long and clearly different from what is around them. Each bit of one hardly shows,
+    // but a line with holes looks broken, so what makes pictures simpler has to leave all of it alone.
+    std::vector<char> linesIn(std::vector<int> const& pixels, int w, int h, std::vector<Lab> const& tones) {
+        constexpr int kLongEnough = 9, kBetween = 5;  // the shorter one between leaves, for example
+        constexpr float kClear = .1f;
+        std::vector<char> thick(pixels.size()), seen(pixels.size()), out(pixels.size());
+        for (int y = 0; y + 2 < h; y++) {
+            for (int x = 0; x + 2 < w; x++) {
+                int own = pixels[y * w + x];
+                bool same = true;
+                for (int n = 1; n < 9 && same; n++) same = pixels[(y + n / 3) * w + x + n % 3] == own;
+                for (int n = 0; n < 9 && same; n++) thick[(y + n / 3) * w + x + n % 3] = 1;
+            }
+        }
+        std::vector<int> line;
+        for (int start = 0; start < w * h; start++) {
+            if (seen[start] || thick[start] || pixels[start] < 0) continue;
+            int const own = pixels[start];
+            int x1 = w, x2 = 0, y1 = h, y2 = 0, borders = 0;
+            float contrast = 0;
+            bool goesOn = false;  // as something thicker
+            line.assign(1, start);
+            seen[start] = 1;
+            for (size_t n = 0; n < line.size(); n++) {
+                int x = line[n] % w, y = line[n] / w;
+                x1 = std::min(x1, x), x2 = std::max(x2, x), y1 = std::min(y1, y), y2 = std::max(y2, y);
+                for (int side = 0; side < 9; side++) {
+                    int nx = x + side % 3 - 1, ny = y + side / 3 - 1;
+                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                    int next = ny * w + nx;
+                    if (pixels[next] == own) {
+                        goesOn |= thick[next] != 0;
+                        if (!seen[next] && !thick[next]) seen[next] = 1, line.push_back(next);
+                    }
+                    else if (side % 2 && pixels[next] >= 0) contrast += apart(tones[own], tones[pixels[next]]), borders++;
+                }
+            }
+            if (std::max(x2 - x1, y2 - y1) + 1 < (goesOn ? kBetween : kLongEnough) || contrast < kClear * borders) continue;
+            for (int i : line) out[i] = 1;
+        }
+        return out;
+    }
+
+    std::vector<std::vector<char>> linesIn(std::vector<std::vector<int>> const& pictures, int w, int h, std::vector<Lab> const& tones) {
+        std::vector<std::vector<char>> out(pictures.size());
+        parallel(static_cast<int>(pictures.size()), [&](int f) { out[f] = linesIn(pictures[f], w, h, tones); });
+        return out;
+    }
+
     // Takes out rectangles that hardly change the picture. `least` is the visible difference one has to make:
     // the color distance to what would show instead, summed over its pixels. Never opens holes.
-    bool dropWeak(Result& result, std::vector<int> const& target, std::vector<Lab> const& tones, float least) {
+    bool dropWeak(Result& result, std::vector<int> const& target, std::vector<Lab> const& tones, float least, std::vector<char> const& lines = {}) {
         constexpr float kHole = 1000.f;
         int w = result.width;
         std::vector<std::vector<int>> stacks(result.pixels.size());
@@ -1083,6 +1132,7 @@ namespace {
                         loss += kHole;
                         return;
                     }
+                    if (int i = y * w + x; !lines.empty() && lines[i] && r.color == target[i] && result.rects[stack[stack.size() - 2]].color != r.color) loss += kHole;
                     auto const& want = tones[target[y * w + x]];
                     loss += apart(tones[result.rects[stack[stack.size() - 2]].color], want) - apart(tones[r.color], want);
                 });
@@ -1103,7 +1153,7 @@ namespace {
     // Lets pixels take a neighbor's color where that hardly shows. Every border between two colors costs `border`,
     // so ragged edges between similar shades become clean, while lines and spots with real contrast stay.
     // The frame before and after count as neighbors too, with `flicker` as the cost of a change.
-    void smooth(std::vector<std::vector<int>>& frames, int w, int h, std::vector<Lab> const& tones, std::vector<std::vector<Lab>> const& originals, float border, float flicker) {
+    void smooth(std::vector<std::vector<int>>& frames, int w, int h, std::vector<Lab> const& tones, std::vector<std::vector<Lab>> const& originals, float border, float flicker, std::vector<std::vector<char>> const& lines = {}) {
         auto const targets = frames;
         int amount = static_cast<int>(frames.size());
         for (int round = 0; round < 8; round++) {
@@ -1115,7 +1165,7 @@ namespace {
                     for (int y = 0; y < h; y++) {
                         for (int x = (y + half) % 2; x < w; x += 2) {
                             int i = y * w + x, around[6], count = 0;
-                            if (pixels[i] < 0) continue;
+                            if (pixels[i] < 0 || (!lines.empty() && lines[f][i])) continue;
                             if (x) around[count++] = pixels[i - 1];
                             if (x + 1 < w) around[count++] = pixels[i + 1];
                             if (y) around[count++] = pixels[i - w];
@@ -1314,12 +1364,14 @@ namespace {
             for (auto const& c : out.palette) tones.push_back(toLab(c));
             if (options.slopes && (options.autoLevel > kManual ? options.autoLevel < 4 : options.simplify >= 7)) sharpen(out.pixels, out.width, out.height, tones, originals[0]), out.pictures = {out.pixels};
             auto const target = out.pixels;
-            smooth(out.pictures, out.width, out.height, tones, originals, options.simplify * 0.006f, 0);
+            std::vector<std::vector<char>> lines(1);
+            if (options.pixelArt) lines[0] = linesIn(target, out.width, out.height, tones);
+            smooth(out.pictures, out.width, out.height, tones, originals, options.simplify * 0.006f, 0, options.pixelArt ? lines : std::vector<std::vector<char>>{});
             out.pixels = out.pictures[0];
             // Fewer details also make the rest easier to pack, which reveals more to drop.
             for (int round = 0; round < (thorough ? 3 : 1); round++) {
                 out.rects = layered(out.pixels, out.width, out.height, colors, false, options.slopes, false, meter.part(round * .1, round * .1 + .1));
-                if (!dropWeak(out, target, tones, options.simplify * 0.04f)) break;
+                if (!dropWeak(out, target, tones, options.simplify * 0.04f, lines[0])) break;
                 out.pixels = draw(out);
             }
         }
@@ -1471,7 +1523,7 @@ namespace {
     }
 
     // Changes from the shared picture that hardly show are not worth an object in every frame.
-    void ignoreSmallChanges(std::vector<int>& picture, std::vector<int> const& shared, int w, int h, std::vector<Lab> const& tones, float least) {
+    void ignoreSmallChanges(std::vector<int>& picture, std::vector<int> const& shared, int w, int h, std::vector<Lab> const& tones, float least, std::vector<char> const& lines) {
         std::vector<char> seen(picture.size());
         std::vector<int> patch;
         for (int start = 0; start < w * h; start++) {
@@ -1481,6 +1533,7 @@ namespace {
             float change = 0;
             for (size_t n = 0; n < patch.size(); n++) {
                 int i = patch[n], x = i % w, y = i / w;
+                if (!lines.empty() && lines[i]) change += 1000.f;
                 change += picture[i] >= 0 && shared[i] >= 0 ? apart(tones[picture[i]], tones[shared[i]]) : 1000.f;
                 auto visit = [&](int next) {
                     if (seen[next] || picture[next] == shared[next]) return;
@@ -1962,7 +2015,7 @@ namespace {
     }
 
     // Like dropWeak(): takes out what hardly shows and redraws the frames. What is there for longer may cost a little more in total.
-    bool dropWeakOverTime(Result& out, std::vector<std::vector<int>> const& targets, std::vector<Lab> const& tones, float least) {
+    bool dropWeakOverTime(Result& out, std::vector<std::vector<int>> const& targets, std::vector<Lab> const& tones, float least, std::vector<std::vector<char>> const& lines) {
         int frames = static_cast<int>(out.pictures.size()), w = out.width;
         size_t const area = static_cast<size_t>(w) * out.height;
         std::vector<std::vector<int>> top(frames), under(frames);
@@ -1981,6 +2034,7 @@ namespace {
                 if (n < 0) continue;
                 if (under[f][i] < 0) losses[f][n] += 1000.f;
                 else if (int next = out.rects[under[f][i]].color, own = out.rects[n].color; next != own) {
+                    if (!lines.empty() && lines[f][i] && own == targets[f][i]) losses[f][n] += 1000.f;
                     losses[f][n] += apart(tones[next], tones[targets[f][i]]) - apart(tones[own], tones[targets[f][i]]);
                 }
             }
@@ -2020,7 +2074,7 @@ namespace {
     }
 
     // Frames that are the same become one longer frame.
-    void joinFrames(Result& out, std::vector<std::vector<int>>* targets = nullptr) {
+    void joinFrames(Result& out, std::vector<std::vector<int>>& targets, std::vector<std::vector<char>>& lines) {
         for (size_t f = 1; f < out.pictures.size();) {
             if (out.pictures[f] != out.pictures[f - 1]) {
                 f++;
@@ -2029,7 +2083,8 @@ namespace {
             out.delays[f - 1] += out.delays[f];
             out.pictures.erase(out.pictures.begin() + f);
             out.delays.erase(out.delays.begin() + f);
-            if (targets) targets->erase(targets->begin() + f);
+            targets.erase(targets.begin() + f);
+            if (!lines.empty()) lines.erase(lines.begin() + f);
         }
     }
 
@@ -2043,12 +2098,14 @@ namespace {
         for (auto const& c : out.palette) tones.push_back(toLab(c));
         // Even at 0 a little smoothing over time is needed, or the noise of GIF colors moves in every frame.
         auto targets = out.pictures;
-        if (!options.pixelArt || options.simplify > 0) smooth(out.pictures, out.width, out.height, tones, originals, options.simplify * 0.006f, 0.01f + options.simplify * 0.012f);
+        std::vector<std::vector<char>> lines;
+        if (options.pixelArt && options.simplify > 0) lines = linesIn(targets, out.width, out.height, tones);
+        if (!options.pixelArt || options.simplify > 0) smooth(out.pictures, out.width, out.height, tones, originals, options.simplify * 0.006f, 0.01f + options.simplify * 0.012f, lines);
         if (options.simplify > 0) {
             auto shared = common(out.pictures, 0, static_cast<int>(out.pictures.size()));
-            for (auto& picture : out.pictures) ignoreSmallChanges(picture, shared, out.width, out.height, tones, options.simplify * 0.04f);
+            for (size_t f = 0; f < out.pictures.size(); f++) ignoreSmallChanges(out.pictures[f], shared, out.width, out.height, tones, options.simplify * 0.04f, lines.empty() ? std::vector<char>{} : lines[f]);
         }
-        joinFrames(out, &targets);
+        joinFrames(out, targets, lines);
         meter.set(.1);
         auto stop = [&] {
             if (meter.stopped()) out.error = "Stopped.";
@@ -2063,8 +2120,8 @@ namespace {
         for (int round = 0; options.simplify > 0 && round < (thorough ? 3 : 1); round++) {
             composeOverTime(out, order, false, reuse, thorough ? meter.part(.2 + round * .1, .3 + round * .1) : meter.part(.2, .6));
             if (stop()) return out;
-            if (!dropWeakOverTime(out, targets, tones, options.simplify * 0.04f)) break;
-            joinFrames(out, &targets);
+            if (!dropWeakOverTime(out, targets, tones, options.simplify * 0.04f, lines)) break;
+            joinFrames(out, targets, lines);
         }
         composeOverTime(out, order, thorough, reuse, meter.part(thorough ? .5 : .6, 1));
         if (stop()) return out;
@@ -2107,6 +2164,62 @@ namespace {
         for (int f : copies) frames.erase(frames.begin() + f), delays.erase(delays.begin() + f);
     }
 
+    // Which frames to show, and for how long, when `most` of them are spread evenly over the length of the movie.
+    std::vector<std::pair<int, int>> spread(std::vector<int> const& delays, int most) {
+        int total = std::accumulate(delays.begin(), delays.end(), 0);
+        std::vector<std::pair<int, int>> out;
+        size_t f = 0;
+        int end = delays[0];
+        for (int n = 0; n < most; n++) {
+            int from = static_cast<int>(static_cast<int64_t>(total) * n / most), to = static_cast<int>(static_cast<int64_t>(total) * (n + 1) / most);
+            while (end <= from && f + 1 < delays.size()) end += delays[++f];
+            if (!out.empty() && out.back().first == static_cast<int>(f)) out.back().second += to - from;
+            else out.push_back({static_cast<int>(f), to - from});
+        }
+        return out;
+    }
+
+    // How many frames are enough for pixel art below the best quality. All of them if little moves, because then they cost
+    // little, and never less than five a second.
+    int framesFor(std::vector<Image> const& frames, std::vector<int> const& delays, float quality) {
+        constexpr size_t kMuch = 30000;  // changed pixels in one loop
+        constexpr int kSlowest = 200;
+        int const count = static_cast<int>(frames.size());
+        int const every = quality >= 7.5f ? 1 : quality >= 2.5f ? 2 : 3;
+        if (count < 6 || every == 1) return count;
+        std::atomic<size_t> changed = 0;
+        parallel(count, [&](int f) {
+            auto const &a = frames[f], &b = frames[(f + 1) % count];
+            size_t sum = 0;
+            for (size_t i = 0; i < std::min(a.rgba.size(), b.rgba.size()); i += 4) sum += !std::equal(&a.rgba[i], &a.rgba[i] + 4, &b.rgba[i]);
+            changed += sum;
+        });
+        if (changed < kMuch) return count;
+        std::vector<int> same(count);  // the first one that looks like it
+        for (int f = 0; f < count; f++) {
+            while (same[f] < f && frames[same[f]].rgba != frames[f].rgba) same[f]++;
+        }
+        // Around that number, one that meets the same pictures again when the movie repeats itself needs fewer objects.
+        int const total = std::accumulate(delays.begin(), delays.end(), 0);
+        int const wanted = std::max((count + every - 1) / every, (total + kSlowest - 1) / kSlowest);
+        if (wanted >= count) return count;
+        int best = wanted;
+        double least = 1e9;
+        for (int most = wanted; most <= std::min(count - 1, wanted + std::max(1, wanted / 5)); most++) {
+            auto shown = spread(delays, most);
+            std::set<int> different;
+            int shortest = total, longest = 0;
+            for (auto [f, time] : shown) different.insert(same[f]);
+            for (size_t n = 0; n < shown.size(); n++) {
+                int step = (shown[(n + 1) % shown.size()].first - shown[n].first + count) % count;
+                shortest = std::min(shortest, step), longest = std::max(longest, step);
+            }
+            double cost = static_cast<double>(different.size()) + (longest > shortest ? 2 : 0);  // uneven steps stutter
+            if (cost < least) least = cost, best = most;
+        }
+        return best;
+    }
+
     // Keeps the length of the movie and spreads the frames evenly over it.
     void limitFrames(std::vector<Image>& frames, std::vector<int>& delays, int most) {
         for (size_t f = 1; f < frames.size();) {
@@ -2119,17 +2232,9 @@ namespace {
             delays.erase(delays.begin() + f);
         }
         if (static_cast<int>(frames.size()) <= most) return;
-        int total = std::accumulate(delays.begin(), delays.end(), 0);
         std::vector<Image> kept;
         std::vector<int> times;
-        size_t f = 0;
-        int end = delays[0], last = -1;
-        for (int n = 0; n < most; n++) {
-            int from = static_cast<int>(static_cast<int64_t>(total) * n / most), to = static_cast<int>(static_cast<int64_t>(total) * (n + 1) / most);
-            while (end <= from && f + 1 < frames.size()) end += delays[++f];
-            if (static_cast<int>(f) == last) times.back() += to - from;
-            else kept.push_back(frames[f]), times.push_back(to - from), last = static_cast<int>(f);
-        }
+        for (auto [f, time] : spread(delays, most)) kept.push_back(frames[f]), times.push_back(time);
         frames = std::move(kept);
         delays = std::move(times);
     }
@@ -2229,6 +2334,7 @@ Result convert(Animation const& source, Options const& wanted, std::atomic<float
     delays.resize(images.size(), 100);
     smoothLoop(images, delays);
     limitFrames(images, delays, options.maxFrames);
+    if (options.pixelArt && wanted.maxFrames < 1) limitFrames(images, delays, framesFor(images, delays, options.quality));
     int scale = 0;
     for (auto const& image : images) scale = options.pixelArt ? 1 : std::gcd(scale, pixelArtScale(image));
     if (scale > 1) {
